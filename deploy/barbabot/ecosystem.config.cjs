@@ -11,6 +11,7 @@ module.exports = {
       HOST: '127.0.0.1',
       PORT: '4001',
       NUXT_ALLOWED_ORIGINS: 'https://barbabot.soubiran.dev',
+      NUXT_PI_WEB_BASE_URL: 'https://barbabot.soubiran.dev',
     },
   }],
 }
