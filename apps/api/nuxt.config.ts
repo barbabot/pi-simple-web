@@ -15,10 +15,17 @@ if (!oauthDir)
 
 export default defineNuxtConfig({
   compatibilityDate: '2025-07-15',
+  modules: ['@nuxtjs/mcp-toolkit'],
+  mcp: {
+    name: 'Pi Simple Web',
+    description: 'Start a background Pi run and open it in Pi Simple Web.',
+    autoImports: false,
+  },
   // API-only: disable Nuxt's Vue server renderer.
   experimental: { noVueServer: true },
   runtimeConfig: {
     piSessionDir: '',
+    piWebBaseUrl: 'http://127.0.0.1:3000',
     allowedOrigins: 'http://127.0.0.1:3000,http://localhost:3000',
   },
   nitro: {
