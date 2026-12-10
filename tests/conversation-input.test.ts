@@ -15,6 +15,19 @@ test('chat accepts only non-empty, bounded messages and valid IDs', () => {
   }
 })
 
+test('reasoning is optional, accepts Pi levels, and cannot change with queued messages', () => {
+  for (const thinkingLevel of ['off', 'minimal', 'low', 'medium', 'high', 'xhigh']) {
+    assert.deepEqual(validateConversationInput({ message: 'Hello', thinkingLevel }), { message: 'Hello', id: undefined, thinkingLevel })
+    assert.deepEqual(validateConversationInput({ message: 'Hello', id: 'session', thinkingLevel }), { message: 'Hello', id: 'session', thinkingLevel })
+    for (const streamingBehavior of ['steer', 'followUp']) {
+      assert.throws(() => validateConversationInput({ message: 'Hello', id: 'session', thinkingLevel, streamingBehavior }), /active response/)
+    }
+  }
+  for (const thinkingLevel of [null, '', 'default', 'invalid', 1, {}, ['high']]) {
+    assert.throws(() => validateConversationInput({ message: 'Hello', thinkingLevel }), /reasoning level/)
+  }
+})
+
 test('streams user, assistant deltas and tools, then returns the authoritative stored branch', async () => {
   const sessionManager = SessionManager.inMemory('/test')
   sessionManager.appendMessage({ role: 'user', content: 'Previous message', timestamp: 1 })
@@ -295,4 +308,59 @@ test('a rejected queued prompt does not block session cleanup', async () => {
   })
   await assert.rejects(run.submit('/unknown', 'steer'), /Invalid command/)
   await run.finish()
+})
+
+test('streamConversation runs onSubscribed before prompt, guards non-finite timestamps, and skips post-done status microtasks', async () => {
+  const sessionManager = SessionManager.inMemory('/test')
+  let listener: ((event: AgentSessionEvent) => void) | undefined
+  let subscribedBeforePrompt = false
+  let doneSeen = false
+  let statusCallsAfterDone = 0
+  const events: ConversationEvent[] = []
+  await streamConversation({
+    sessionManager,
+    subscribe(callback) {
+      listener = callback
+      return () => {}
+    },
+    async prompt() {
+      assert.equal(subscribedBeforePrompt, true)
+      const assistant = {
+        role: 'assistant' as const,
+        content: [{ type: 'text' as const, text: 'Hello' }],
+        api: 'openai-completions' as const,
+        provider: 'test',
+        model: 'test-model',
+        timestamp: Number.NaN,
+        stopReason: 'stop' as const,
+        usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      }
+      listener!({ type: 'message_start', message: assistant })
+      sessionManager.appendMessage(assistant)
+      listener!({ type: 'message_end', message: assistant })
+      return 'started'
+    },
+  }, 'Hi', (event) => {
+    events.push(event)
+    if (event.type === 'done')
+      doneSeen = true
+  }, () => {
+    if (doneSeen)
+      statusCallsAfterDone++
+    return {
+      ...sessionUsage(sessionManager),
+      workspace: '/test',
+      gitBranch: null,
+      context: null,
+      autoCompaction: true,
+      subscription: false,
+    }
+  }, undefined, {
+    onSubscribed: () => {
+      subscribedBeforePrompt = true
+    },
+  })
+  await Promise.resolve()
+  assert.equal(statusCallsAfterDone, 0)
+  assert.equal(events.at(-1)?.type, 'done')
 })

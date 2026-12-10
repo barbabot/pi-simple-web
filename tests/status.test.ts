@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -116,8 +116,48 @@ test('workspace status shares Git lookups and refreshes changed branches after i
     const now = Date.now()
     t.mock.method(Date, 'now', () => now + 5001)
     assert.equal((await workspaceStatus(cwd)).gitBranch, 'changed')
+
+    // Nested subdirectory, slash branch, packed refs, and detached HEAD resolve accurately.
+    const nested = join(cwd, 'packages', 'sub')
+    await mkdir(nested, { recursive: true })
+    assert.equal((await workspaceStatus(nested)).gitBranch, 'changed')
+    await promisify(execFile)('git', ['-C', cwd, 'checkout', '-b', 'feat/nested-branch'])
+    await promisify(execFile)('git', ['-C', cwd, 'pack-refs', '--all'])
+    t.mock.method(Date, 'now', () => now + 10_002)
+    assert.equal((await workspaceStatus(cwd)).gitBranch, 'feat/nested-branch')
+    await promisify(execFile)('git', ['-C', cwd, 'checkout', '--detach', 'HEAD'])
+    t.mock.method(Date, 'now', () => now + 15_003)
+    assert.equal((await workspaceStatus(cwd)).gitBranch, 'HEAD')
   }
   finally {
     await rm(cwd, { recursive: true, force: true })
   }
+})
+
+test('workspace status handles unborn repos and non-git directories', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'pi-status-nogit-'))
+  try {
+    assert.equal((await workspaceStatus(cwd)).gitBranch, null)
+    const unborn = join(cwd, 'unborn')
+    await promisify(execFile)('git', ['init', '-b', 'main', unborn])
+    assert.equal((await workspaceStatus(unborn)).gitBranch, null)
+  }
+  finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('sessionUsage ignores non-finite or partial usage fields without producing NaN', () => {
+  const manager = SessionManager.inMemory('/test')
+  manager.appendMessage({
+    ...assistant(10, 20, 30, 40, 0.05),
+    usage: { input: 10, output: Number.NaN, cacheRead: 30, cacheWrite: undefined as unknown as number, totalTokens: 40, cost: undefined as unknown as { input: number, output: number, cacheRead: number, cacheWrite: number, total: number } },
+  })
+  const totals = sessionUsage(manager)
+  assert.equal(totals.input, 10)
+  assert.equal(totals.output, 0)
+  assert.equal(totals.cacheRead, 30)
+  assert.equal(totals.cacheWrite, 0)
+  assert.equal(totals.cost, 0)
+  assert.equal(totals.cacheHitRate, 75)
 })

@@ -5,6 +5,7 @@ export function useSessionMetrics() {
   return useQuery({
     key: ['sessions', 'metrics'],
     query: () => $fetch<SessionMetrics>('/api/sessions/metrics', { baseURL: apiBase, credentials: 'include' }),
-    staleTime: 30_000,
+    staleTime: 24 * 60 * 60 * 1000,
+    gcTime: 24 * 60 * 60 * 1000,
   })
 }

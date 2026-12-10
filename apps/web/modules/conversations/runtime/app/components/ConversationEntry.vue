@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { ConversationEntry } from '@pi-simple-web/shared/types/conversation'
 
-const props = defineProps<{ entry: ConversationEntry, busy?: boolean }>()
+const props = defineProps<{ entry: ConversationEntry, busy?: boolean, streaming?: boolean }>()
 const isUser = computed(() => props.entry.role === 'user')
 const isAssistant = computed(() => props.entry.role === 'assistant')
 const isTool = computed(() => props.entry.role.startsWith('tool:') || props.entry.role === 'bashExecution')
@@ -26,10 +26,17 @@ const shellCall = computed(() => props.entry.role === 'bashExecution'
       <p v-if="entry.isError && !isTool" class="pi-tool-error-label text-xs">
         Error
       </p>
-      <template v-for="(block, index) in entry.blocks" :key="block.toolCallId || index">
-        <ConversationText v-if="block.type === 'text'" :text="block.text || ''" :markdown="!isTool" :preformatted="isTool" :preview="isTool ? 10 : undefined" />
+      <template v-for="(block, index) in entry.blocks" :key="block.toolCallId ? `call:${block.toolCallId}` : `idx:${index}`">
+        <ConversationText
+          v-if="block.type === 'text'"
+          :text="block.text || ''"
+          :markdown="!isTool"
+          :preformatted="isTool"
+          :preview="isTool ? 10 : undefined"
+          :streaming="Boolean(streaming && !isTool && index === entry.blocks.length - 1)"
+        />
         <ConversationDisclosure v-else-if="block.type === 'thinking'" label="Thinking…" class="pi-thinking">
-          <ConversationText :text="block.text || ''" />
+          <ConversationText :text="block.text || ''" :streaming="Boolean(streaming && index === entry.blocks.length - 1)" />
         </ConversationDisclosure>
         <img v-else-if="block.type === 'image'" :src="block.src" alt="Session attachment" loading="lazy" class="max-h-96 max-w-full object-contain">
         <ConversationTool v-else-if="block.type === 'toolCall'" :block="block" :busy="busy" />

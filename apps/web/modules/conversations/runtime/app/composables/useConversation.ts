@@ -1,11 +1,11 @@
-import type { ConversationEvent, ConversationQueue, StreamingBehavior } from '@pi-simple-web/shared/conversations/types/conversation'
-import type { SessionStatus } from '@pi-simple-web/shared/sessions/types/sessions'
+import type { ConversationEvent, ConversationQueue, StreamingBehavior, ThinkingLevel } from '@pi-simple-web/shared/conversations/types/conversation'
+import type { SessionDetail, SessionStatus } from '@pi-simple-web/shared/sessions/types/sessions'
 import type { ConversationEntry } from '@pi-simple-web/shared/types/conversation'
 import { readConversationStream } from '@pi-simple-web/shared/conversations/utils/stream'
 import { useSessionRefresh } from '#sessions/app/composables/useSessionRefresh'
 
-// Transport outlives the page that submitted a prompt. GET observers may be
-// detached on navigation; POSTs must never be replayed when a connection drops.
+// A detached POST finishes in the background without owning the visible state.
+// POSTs must never be replayed when a connection drops.
 let transport: { id: string, kind: 'post' | 'get', controller: AbortController, received: boolean } | undefined
 
 function delay(ms: number, signal: AbortSignal) {
@@ -56,14 +56,39 @@ export function useConversation() {
     id: '',
     busy: false,
     connected: false,
+    reconnecting: false,
     error: '',
     branch: null as ConversationEntry[] | null,
     status: null as SessionStatus | null,
     queue: { steering: [], followUp: [] } as ConversationQueue,
   }))
   const route = useRoute()
+  const queryCache = useQueryCache()
   const refreshSessions = useSessionRefresh()
   const apiBase = useRuntimeConfig().public.apiBase.replace(/\/$/, '')
+
+  function patchCachedSession(sessionId: string, branch: ConversationEntry[], status?: SessionStatus) {
+    if (!sessionId)
+      return
+    const existing = queryCache.getQueryData<SessionDetail>(['sessions', sessionId])
+    if (!existing)
+      return
+    const nextStatus = status ?? existing.status
+    queryCache.setQueryData<SessionDetail>(['sessions', sessionId], {
+      ...existing,
+      branch,
+      entryCount: Math.max(existing.entryCount, branch.length),
+      modified: new Date().toISOString(),
+      status: nextStatus,
+      usage: {
+        input: nextStatus.input,
+        output: nextStatus.output,
+        cacheRead: nextStatus.cacheRead,
+        cacheWrite: nextStatus.cacheWrite,
+        cost: nextStatus.cost,
+      },
+    })
+  }
 
   async function consume(response: Response, current: NonNullable<typeof transport>) {
     const pending = new Map<string, ConversationEntry>()
@@ -74,15 +99,31 @@ export function useConversation() {
       if (!pending.size || transport !== current)
         return
       const branch = [...(state.value.branch || [])]
-      const indexes = new Map(branch.map((entry, index) => [entry.id, index]))
-      for (const entry of pending.values()) {
-        const index = indexes.get(entry.id)
-        if (index === undefined) {
-          indexes.set(entry.id, branch.length)
-          branch.push(entry)
+      if (pending.size === 1) {
+        const entry = pending.values().next().value!
+        const lastIndex = branch.length - 1
+        if (lastIndex >= 0 && branch[lastIndex]!.id === entry.id) {
+          branch[lastIndex] = entry
         }
         else {
-          branch[index] = entry
+          const index = branch.findIndex(item => item.id === entry.id)
+          if (index === -1)
+            branch.push(entry)
+          else
+            branch[index] = entry
+        }
+      }
+      else {
+        const indexes = new Map(branch.map((entry, index) => [entry.id, index]))
+        for (const entry of pending.values()) {
+          const index = indexes.get(entry.id)
+          if (index === undefined) {
+            indexes.set(entry.id, branch.length)
+            branch.push(entry)
+          }
+          else {
+            branch[index] = entry
+          }
         }
       }
       pending.clear()
@@ -90,8 +131,13 @@ export function useConversation() {
     }
     try {
       return await readConversationStream(response, (event: ConversationEvent) => {
-        if (transport !== current)
+        if (transport !== current) {
+          if (event.type === 'started') {
+            current.id = event.id
+            current.received = true
+          }
           return
+        }
         if (event.type === 'message') {
           pending.set(event.entry.id, event.entry)
           frame ??= setTimeout(flush, 16)
@@ -108,12 +154,18 @@ export function useConversation() {
           state.value.id = event.id
           state.value.busy = true
           state.value.connected = true
+          state.value.reconnecting = false
           state.value.branch = markRaw(event.branch)
+          void refreshSessions().catch(() => {})
           if (current.kind === 'post' && firstStart && route.path === '/new')
             void navigateTo(`/sessions/${encodeURIComponent(event.id)}`)
         }
         else if (event.type === 'conversation' || event.type === 'done') {
           state.value.branch = markRaw(event.branch)
+          if (event.type === 'done') {
+            state.value.reconnecting = false
+            patchCachedSession(state.value.id, event.branch, event.status)
+          }
         }
         else if (event.type === 'queue') {
           state.value.queue = event.queue
@@ -129,11 +181,13 @@ export function useConversation() {
     }
   }
 
-  async function recover(current: NonNullable<typeof transport>) {
+  async function recover(current: NonNullable<typeof transport>, isReconnect = false): Promise<boolean> {
     let attempt = 0
+    if (isReconnect && transport === current)
+      state.value.reconnecting = true
     while (!current.controller.signal.aborted) {
       if (transport !== current)
-        return
+        return false
       // Keep the run alive server-side, but don't reconnect a hidden browser.
       if (document.hidden) {
         await waitForVisible(current.controller.signal)
@@ -141,131 +195,158 @@ export function useConversation() {
       }
       try {
         const response = await fetchStream(`${apiBase}/api/conversations/${encodeURIComponent(current.id)}/events`, { signal: current.controller.signal })
+        if (transport !== current)
+          return false
         if ([204, 404, 405, 501].includes(response.status))
-          return // No owned agent (including sessions edited by an external CLI).
+          return false // No owned agent (including sessions edited by an external CLI).
         if (!response.ok)
           throw new Error('Unable to reconnect to this response.')
         state.value.connected = true
+        state.value.reconnecting = false
         const completed = await consume(response, current)
+        if (transport !== current)
+          return completed
         state.value.connected = false
         if (completed)
-          return
-        // Do not reset backoff for a server that repeatedly drops connections.
+          return true
+        // Stream dropped before done; mark reconnecting for subsequent attempts.
+        state.value.reconnecting = true
       }
       catch {
-        if (current.controller.signal.aborted)
-          return
+        if (current.controller.signal.aborted || transport !== current)
+          return false
+        state.value.connected = false
+        if (current.received || current.kind === 'post')
+          state.value.reconnecting = true
       }
-      state.value.connected = false
       if (attempt >= 4) {
+        state.value.reconnecting = false
         if (current.received)
           state.value.error = 'Live updates are unavailable. The agent may still be running; this page will check saved progress.'
-        return // Fall back to the page's backed-off version checks.
+        return false // Fall back to the page's backed-off version checks.
       }
-      await delay(Math.min(30_000, 1000 * 2 ** Math.min(attempt++, 5)), current.controller.signal)
+      await delay(Math.min(30_000, 500 * 2 ** Math.min(attempt++, 6)), current.controller.signal)
+    }
+    return false
+  }
+
+  function finish(current: NonNullable<typeof transport>, completed = false) {
+    const shouldRefresh = !current.controller.signal.aborted && (current.received || (transport === current && state.value.busy))
+    if (transport === current) {
+      state.value.connected = false
+      state.value.reconnecting = false
+      state.value.busy = false
+      state.value.queue = { steering: [], followUp: [] }
+      if (completed && queryCache.getQueryData(['sessions', current.id]))
+        state.value.branch = null
+      transport = undefined
+    }
+    if (shouldRefresh) {
+      // Refresh authoritative session state in the background without blocking
+      // the composer or flashing reconnect UI after completion.
+      void refreshSessions().then(() => {
+        if (!state.value.busy && state.value.id === current.id && queryCache.getQueryData(['sessions', current.id]))
+          state.value.branch = null
+      }).catch(() => {})
     }
   }
 
-  async function finish(current: NonNullable<typeof transport>) {
-    if (transport !== current)
-      return
-    state.value.connected = false
-    let refreshed = true
-    if (!current.controller.signal.aborted && state.value.busy) {
-      // One authoritative refresh at completion, not full-history polling.
-      try {
-        await refreshSessions()
-      }
-      catch {
-        refreshed = false
-      }
-    }
-    if (transport === current) {
-      state.value.busy = false
-      if (refreshed)
-        state.value.branch = null
-      state.value.queue = { steering: [], followUp: [] }
-      transport = undefined
-    }
+  function hasTransport(id: string) {
+    return transport?.id === id
   }
 
   async function connect(id: string) {
-    if (transport?.id === id || transport?.kind === 'post')
+    if (transport?.id === id)
       return
-    transport?.controller.abort()
+    if (transport?.kind === 'get')
+      transport.controller.abort()
     const current = { id, kind: 'get' as const, controller: new AbortController(), received: false }
     transport = current
     // Keep a known live snapshot while reconnecting to the same session.
     if (state.value.id !== id) {
-      state.value = { id, busy: false, connected: false, error: '', branch: null, status: null, queue: { steering: [], followUp: [] } }
+      state.value = { id, busy: false, connected: false, reconnecting: false, error: '', branch: null, status: null, queue: { steering: [], followUp: [] } }
     }
+    let completed = false
     try {
-      await recover(current)
+      completed = await recover(current, false)
     }
     finally {
-      await finish(current)
+      finish(current, completed)
     }
   }
 
   function disconnect(id: string) {
-    if (transport?.id === id && transport.kind === 'get') {
-      transport.controller.abort()
+    if (transport?.id === id) {
+      // Detach POST state, not the request: the submitted agent keeps running.
+      if (transport.kind === 'get')
+        transport.controller.abort()
       transport = undefined
       state.value.connected = false
+      state.value.reconnecting = false
       state.value.busy = false
       state.value.branch = null
     }
+    if (!state.value.busy && state.value.id === id && state.value.error)
+      state.value.error = ''
   }
 
-  async function send(message: string, id?: string) {
-    if (state.value.busy || !message.trim())
+  async function send(message: string, id?: string, thinkingLevel?: ThinkingLevel) {
+    if ((state.value.busy && state.value.id === (id || '')) || !message.trim())
       return false
-    transport?.controller.abort()
+    if (transport?.kind === 'get')
+      transport.controller.abort()
     const current = { id: id || '', kind: 'post' as const, controller: new AbortController(), received: false }
     transport = current
-    state.value = { id: id || '', busy: true, connected: false, error: '', branch: null, status: null, queue: { steering: [], followUp: [] } }
+    state.value = { id: id || '', busy: true, connected: false, reconnecting: false, error: '', branch: null, status: null, queue: { steering: [], followUp: [] } }
+    void refreshSessions().catch(() => {})
+    let completed = false
     try {
       const response = await fetchStream(`${apiBase}/api/conversations`, {
         method: 'POST',
         signal: current.controller.signal,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message, id }),
+        body: JSON.stringify({ message, id, thinkingLevel }),
       })
       if (!response.ok) {
         const error = await response.json().catch(() => null)
         throw new Error(error?.statusMessage || 'Unable to send your message.')
       }
-      let completed = false
       try {
         completed = await consume(response, current)
       }
       catch {
         // The agent continues running; attach a GET observer below.
       }
+      if (transport !== current)
+        return true
       if (!completed) {
         if (!current.id)
           throw new Error('Connection lost before the session ID was received. Check session history before retrying.')
         state.value.connected = false
-        await recover(current)
+        completed = await recover(current, true)
       }
       return true
     }
     catch (error) {
+      if (transport !== current)
+        return false
       const networkError = error instanceof Error && ['TypeError', 'AbortError', 'TimeoutError'].includes(error.name)
       // A POST can be accepted even when its response headers never reach us.
       // For an existing ID, try observing it; never repeat the submission.
       if (networkError && current.id && !current.received) {
-        await recover(current)
+        completed = await recover(current, true)
         if (current.received)
           return true
       }
+      if (transport !== current)
+        return false
       state.value.error = networkError
         ? 'Connection lost before the response was confirmed. Check session history before retrying; the agent may still be running.'
         : error instanceof Error ? error.message : 'Unable to send your message.'
       return false
     }
     finally {
-      await finish(current)
+      finish(current, completed)
     }
   }
 
@@ -273,15 +354,18 @@ export function useConversation() {
     if (!message.trim() || !id)
       return false
     state.value.error = ''
+    void refreshSessions().catch(() => {})
     try {
       await $fetch('/api/conversations', { baseURL: apiBase, credentials: 'include', method: 'POST', body: { message, id, streamingBehavior } })
+      void refreshSessions().catch(() => {})
       return true
     }
     catch (error) {
       const failure = error as { data?: { statusMessage?: string }, message?: string }
-      state.value.error = failure.data?.statusMessage || failure.message || 'Unable to queue your message.'
+      if (state.value.id === id)
+        state.value.error = failure.data?.statusMessage || failure.message || 'Unable to queue your message.'
       return false
     }
   }
-  return { state, send, queue, connect, disconnect }
+  return { state, send, queue, connect, disconnect, hasTransport }
 }

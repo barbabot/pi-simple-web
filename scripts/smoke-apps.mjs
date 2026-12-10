@@ -72,7 +72,18 @@ try {
     { type: 'session', version: 3, id: 'other', timestamp, cwd: '/other' },
     { type: 'message', id: 'other-first', parentId: null, timestamp, message: { role: 'user', content: 'Other message', timestamp: 2000 } },
   ].map(entry => JSON.stringify(entry)).join('\n')}\n`)
-  const page = await fetch(`${api}/api/sessions?limit=1`).then(response => response.json())
+  // External file writes do not invalidate the five-second discovery cache.
+  // Allow it to expire, but fail if the new sessions never become visible.
+  let page
+  const discoveryDeadline = Date.now() + 10_000
+  do {
+    const response = await fetch(`${api}/api/sessions?limit=1`)
+    assert.equal(response.status, 200)
+    page = await response.json()
+    if (page.total === 2)
+      break
+    await setTimeout(100)
+  } while (Date.now() < discoveryDeadline)
   assert.equal(page.items.length, 1)
   assert.equal(page.total, 2)
   assert.equal(page.nextOffset, 1)

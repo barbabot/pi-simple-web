@@ -6,19 +6,30 @@ const expanded = ref(false)
 const expandedDiff = ref(false)
 const args = computed(() => props.block.arguments || {})
 const name = computed(() => props.block.name || 'tool')
-const isShell = computed(() => ['bash', 'powershell'].includes(name.value))
-const isFile = computed(() => ['read', 'edit', 'write'].includes(name.value))
+const isShell = computed(() => name.value === 'bash' || name.value === 'powershell')
+const isFile = computed(() => name.value === 'read' || name.value === 'edit' || name.value === 'write')
 const path = computed(() => String(args.value.path || args.value.file_path || (name.value === 'read' ? props.block.text : '') || '…'))
 const range = computed(() => {
   if (name.value !== 'read' || (args.value.offset == null && args.value.limit == null))
     return ''
-  const start = Number(args.value.offset ?? 1)
-  return `:${start}${args.value.limit != null ? `-${start + Number(args.value.limit) - 1}` : ''}`
+  const start = args.value.offset == null ? 1 : Number(args.value.offset)
+  if (!Number.isFinite(start))
+    return ''
+  if (args.value.limit == null)
+    return `:${start}`
+  const limit = Number(args.value.limit)
+  if (!Number.isFinite(limit))
+    return `:${start}`
+  return `:${start}-${start + limit - 1}`
 })
 const command = computed(() => String(args.value.command || props.block.text || '…'))
 const state = computed(() => props.block.result ? (props.block.result.isError ? 'error' : 'success') : props.busy ? 'pending' : 'unknown')
 const hideRead = computed(() => name.value === 'read' && !props.block.result?.isError && !expanded.value)
-const diffLines = computed(() => props.block.result?.diff?.split('\n') || [])
+const diffLines = computed(() => {
+  if (props.block.result?.isError || !props.block.result?.diff)
+    return []
+  return props.block.result.diff.split('\n')
+})
 const visibleDiff = computed(() => expandedDiff.value ? diffLines.value : diffLines.value.slice(0, 40))
 </script>
 
@@ -39,8 +50,8 @@ const visibleDiff = computed(() => expandedDiff.value ? diffLines.value : diffLi
     </div>
     <ConversationText v-if="!isFile && !isShell" :text="block.text || ''" preformatted :preview="10" class="mt-3 pi-tool-muted" />
     <ConversationText v-if="name === 'write' && typeof args.content === 'string'" :text="args.content" preformatted :preview="10" class="mt-3 pi-tool-muted" />
-    <div v-if="diffLines.length && !block.result?.isError" class="mt-3 overflow-x-auto" aria-label="Edit diff">
-      <pre v-for="(line, index) in visibleDiff" :key="index" :class="/^\+/.test(line) ? 'pi-diff-added' : /^-/.test(line) ? 'pi-diff-removed' : 'pi-tool-muted'">{{ line || ' ' }}</pre>
+    <div v-if="diffLines.length" class="mt-3 overflow-x-auto" aria-label="Edit diff">
+      <pre v-for="(line, index) in visibleDiff" :key="index" :class="line.startsWith('+') ? 'pi-diff-added' : line.startsWith('-') ? 'pi-diff-removed' : 'pi-tool-muted'">{{ line || ' ' }}</pre>
       <button v-if="diffLines.length > 40" type="button" class="pi-expand mt-2" :aria-expanded="expandedDiff" @click="expandedDiff = !expandedDiff">
         {{ expandedDiff ? 'Collapse diff' : `Show ${diffLines.length - 40} more lines` }}
       </button>

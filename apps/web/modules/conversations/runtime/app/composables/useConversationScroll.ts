@@ -1,11 +1,39 @@
 import type { Ref } from 'vue'
 
-export function useConversationScroll(entries: Ref<unknown[]>) {
+export function useConversationScroll(entries: Ref<unknown[]>, resetKey?: Ref<string>) {
   const viewport = ref<HTMLElement>()
   const content = ref<HTMLElement>()
   const followTail = ref(true)
   let observer: ResizeObserver | undefined
+  let rafId: number | undefined
   let preserving = false
+  let programmaticScroll = false
+
+  function scrollToLatestNow() {
+    const element = viewport.value
+    if (!element)
+      return
+    programmaticScroll = true
+    element.scrollTop = element.scrollHeight
+    queueMicrotask(() => {
+      programmaticScroll = false
+    })
+  }
+
+  function scheduleScrollToLatest() {
+    if (!followTail.value || preserving || rafId !== undefined)
+      return
+    if (typeof requestAnimationFrame === 'undefined') {
+      scrollToLatestNow()
+      return
+    }
+    rafId = requestAnimationFrame(() => {
+      rafId = undefined
+      if (followTail.value && !preserving)
+        scrollToLatestNow()
+    })
+  }
+
   async function preserveOnPrepend(update: () => void) {
     const element = viewport.value
     if (!element)
@@ -21,32 +49,49 @@ export function useConversationScroll(entries: Ref<unknown[]>) {
   }
 
   function onScroll() {
+    if (programmaticScroll || preserving)
+      return
     const element = viewport.value
     if (element)
       followTail.value = element.scrollHeight - element.clientHeight - element.scrollTop < 64
   }
-  function scrollToLatest() {
-    const element = viewport.value
-    if (element)
-      element.scrollTop = element.scrollHeight
-  }
+
   function jumpToLatest() {
     followTail.value = true
-    scrollToLatest()
+    scrollToLatestNow()
   }
+
   onMounted(() => {
     observer = new ResizeObserver(() => {
       if (followTail.value && !preserving)
-        scrollToLatest()
+        scheduleScrollToLatest()
     })
     if (content.value)
       observer.observe(content.value)
+    if (followTail.value)
+      scrollToLatestNow()
   })
-  onBeforeUnmount(() => observer?.disconnect())
+
+  onBeforeUnmount(() => {
+    observer?.disconnect()
+    if (rafId !== undefined && typeof cancelAnimationFrame !== 'undefined')
+      cancelAnimationFrame(rafId)
+  })
+
+  if (resetKey) {
+    watch(resetKey, async () => {
+      followTail.value = true
+      await nextTick()
+      scrollToLatestNow()
+    })
+  }
+
   watch(entries, async () => {
+    if (!followTail.value || preserving)
+      return
     await nextTick()
-    if (followTail.value && !preserving)
-      scrollToLatest()
+    scheduleScrollToLatest()
   })
+
   return { viewport, content, followTail, onScroll, jumpToLatest, preserveOnPrepend }
 }

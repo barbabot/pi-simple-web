@@ -1,5 +1,7 @@
 <script setup lang="ts">
 useHead({ title: 'New conversation · Autobots' })
+const { disconnect } = useConversation()
+onBeforeUnmount(() => disconnect(''))
 </script>
 
 <template>

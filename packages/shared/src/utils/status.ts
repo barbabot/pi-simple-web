@@ -1,15 +1,31 @@
+const standardCostFormat = new Intl.NumberFormat('en-US', {
+  style: 'currency',
+  currency: 'USD',
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+})
+
+const subCentCostFormat = new Intl.NumberFormat('en-US', {
+  style: 'currency',
+  currency: 'USD',
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 4,
+})
+
 export function formatCost(cost: number): string {
-  return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: cost > 0 && cost < 0.01 ? 4 : 2 }).format(cost)
+  const safeCost = Number.isFinite(cost) ? cost : 0
+  return (safeCost > 0 && safeCost < 0.01 ? subCentCostFormat : standardCostFormat).format(safeCost)
 }
 
 export function formatTokens(count: number): string {
-  if (count < 1000)
-    return count.toString()
-  if (count < 10000)
-    return `${(count / 1000).toFixed(1)}k`
-  if (count < 1000000)
-    return `${Math.round(count / 1000)}k`
-  if (count < 10000000)
-    return `${(count / 1000000).toFixed(1)}M`
-  return `${Math.round(count / 1000000)}M`
+  const safeCount = Number.isFinite(count) ? count : 0
+  if (safeCount < 1000)
+    return safeCount.toString()
+  if (safeCount < 10000)
+    return `${(safeCount / 1000).toFixed(1)}k`
+  if (safeCount < 1000000)
+    return `${Math.round(safeCount / 1000)}k`
+  if (safeCount < 10000000)
+    return `${(safeCount / 1000000).toFixed(1)}M`
+  return `${Math.round(safeCount / 1000000)}M`
 }

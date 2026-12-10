@@ -1,9 +1,46 @@
 <script setup lang="ts">
+import { formatShortDate } from '@pi-simple-web/shared/utils/date'
 import { formatCost, formatTokens } from '@pi-simple-web/shared/utils/status'
 import { truncateTitle } from '@pi-simple-web/shared/utils/title'
 
 const { search, total, filteredSessions, error, isPending, isLoading, refetch, hasNextPage, loadNextPage } = useSessions()
 const { data: metrics, error: metricsError, refetch: refetchMetrics } = useSessionMetrics()
+const preview = useSessionPreview()
+
+const tipAnchor = shallowRef<HTMLElement | null>(null)
+const tipText = ref('')
+const tipWide = ref(false)
+const tipOpen = ref(false)
+const tipUi = computed(() => tipWide.value
+  ? { content: 'max-w-sm', text: 'whitespace-normal break-all' }
+  : undefined)
+
+watch(filteredSessions, () => {
+  tipOpen.value = false
+  preview.close()
+})
+
+function showTip(target: EventTarget | null) {
+  const element = target instanceof HTMLElement ? target.closest<HTMLElement>('[data-tip]') : null
+  const text = element?.dataset.tip
+  if (!element || !text)
+    return
+  tipAnchor.value = element
+  tipText.value = text
+  tipWide.value = 'tipWide' in element.dataset
+  tipOpen.value = true
+}
+
+function hideTip(event: Event) {
+  if (!tipOpen.value)
+    return
+  if (event instanceof MouseEvent && event.relatedTarget instanceof HTMLElement && tipAnchor.value?.contains(event.relatedTarget))
+    return
+  if (event instanceof FocusEvent && event.relatedTarget instanceof HTMLElement && tipAnchor.value?.contains(event.relatedTarget))
+    return
+  tipOpen.value = false
+}
+
 const totalUsage = computed(() => metrics.value?.usage || { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 })
 const missingUsage = computed(() => metrics.value?.missingUsage || 0)
 const hasSessions = computed(() => !!metrics.value?.sessions || !!search.value)
@@ -20,7 +57,9 @@ const stats = computed(() => [
   { label: 'Estimated cost', value: metrics.value ? formatCost(totalUsage.value.cost) : '—', detail: '' },
 ])
 function workspaceName(cwd: string) {
-  return cwd.split(/[\\/]/).filter(Boolean).pop() || 'Unknown'
+  if (!cwd)
+    return 'Unknown'
+  return cwd.split(/[\\/]/).filter(Boolean).pop() || cwd
 }
 useHead({ title: 'Sessions · Autobots' })
 </script>
@@ -83,7 +122,7 @@ useHead({ title: 'Sessions · Autobots' })
         <div v-if="isPending && !error" class="space-y-4 p-6" role="status" aria-label="Loading sessions">
           <USkeleton v-for="i in 4" :key="i" class="h-12 w-full" />
         </div>
-        <div v-else-if="filteredSessions.length" class="overflow-x-auto">
+        <div v-else-if="filteredSessions.length" class="overflow-x-auto" @scroll.passive="preview.close(); tipOpen = false">
           <table class="w-full min-w-[64rem] table-fixed text-left text-sm">
             <thead class="border-b border-default bg-muted/40 text-xs text-muted">
               <tr>
@@ -115,62 +154,86 @@ useHead({ title: 'Sessions · Autobots' })
                 </th>
               </tr>
             </thead>
-            <tbody class="divide-y divide-default">
+            <tbody
+              class="divide-y divide-default"
+              @mouseover="showTip($event.target)"
+              @mouseout="hideTip"
+              @focusin="showTip($event.target)"
+              @focusout="hideTip"
+              @keydown.escape="tipOpen = false"
+            >
               <tr v-for="session in filteredSessions" :key="session.id" class="group transition hover:bg-muted/40">
                 <td class="px-4 py-4">
-                  <SessionPreviewPopover v-slot="{ close }" :session="session" side="bottom">
-                    <NuxtLink :to="`/sessions/${session.id}`" class="block min-w-0 rounded-md focus-visible:outline-2 focus-visible:outline-primary" @click="close">
-                      <p class="truncate font-medium text-highlighted group-hover:text-primary">
-                        {{ truncateTitle(session.name || session.firstMessage || 'Untitled session') }}
-                      </p>
-                      <p v-if="session.name && session.firstMessage" class="mt-1 truncate text-xs text-muted">
-                        {{ session.firstMessage }}
-                      </p>
-                    </NuxtLink>
-                  </SessionPreviewPopover>
+                  <NuxtLink
+                    :to="`/sessions/${encodeURIComponent(session.id)}`"
+                    class="block min-w-0 rounded-md focus-visible:outline-2 focus-visible:outline-primary"
+                    @click="preview.close()"
+                    @mouseenter="preview.openFor(session, $event)"
+                    @mouseleave="preview.leave()"
+                    @focus="preview.openFor(session, $event)"
+                    @blur="preview.leave()"
+                  >
+                    <p class="truncate font-medium text-highlighted group-hover:text-primary">
+                      {{ truncateTitle(session.name || session.firstMessage || 'Untitled session') }}
+                    </p>
+                    <p v-if="session.name && session.firstMessage" class="mt-1 truncate text-xs text-muted">
+                      {{ session.firstMessage }}
+                    </p>
+                  </NuxtLink>
                 </td>
                 <td class="hidden max-w-48 px-4 py-4 md:table-cell">
-                  <UTooltip :text="session.cwd" :ui="{ content: 'max-w-sm', text: 'whitespace-normal break-all' }">
-                    <span tabindex="0" class="block truncate text-muted">{{ workspaceName(session.cwd) }}</span>
-                  </UTooltip>
+                  <span tabindex="0" class="block truncate text-muted" :data-tip="session.cwd || undefined" data-tip-wide>{{ workspaceName(session.cwd) }}</span>
                 </td>
                 <td class="px-4 py-4 text-right tabular-nums text-muted">
                   {{ session.messageCount }}
                 </td>
                 <td class="px-4 py-4 text-right tabular-nums text-muted">
                   <template v-if="session.usage">
-                    <UTooltip :text="`${session.usage.input.toLocaleString()} input tokens (excluding cache)`">
-                      <span tabindex="0">{{ formatTokens(session.usage.input) }}</span>
-                    </UTooltip>
-                    <UTooltip v-if="session.usage.cacheRead || session.usage.cacheWrite" :text="`Cache read: ${session.usage.cacheRead.toLocaleString()} tokens; cache write: ${session.usage.cacheWrite.toLocaleString()} tokens`">
-                      <p tabindex="0" class="mt-1 whitespace-nowrap text-xs">
-                        R {{ formatTokens(session.usage.cacheRead) }} · W {{ formatTokens(session.usage.cacheWrite) }}
-                      </p>
-                    </UTooltip>
+                    <span tabindex="0" :data-tip="`${session.usage.input.toLocaleString()} input tokens (excluding cache)`">{{ formatTokens(session.usage.input) }}</span>
+                    <p
+                      v-if="session.usage.cacheRead || session.usage.cacheWrite"
+                      tabindex="0"
+                      class="mt-1 whitespace-nowrap text-xs"
+                      :data-tip="`Cache read: ${session.usage.cacheRead.toLocaleString()} tokens; cache write: ${session.usage.cacheWrite.toLocaleString()} tokens`"
+                    >
+                      R {{ formatTokens(session.usage.cacheRead) }} · W {{ formatTokens(session.usage.cacheWrite) }}
+                    </p>
                   </template>
-                  <UTooltip v-else text="Usage unavailable">
-                    <span tabindex="0">—</span>
-                  </UTooltip>
+                  <span v-else tabindex="0" data-tip="Usage unavailable">—</span>
                 </td>
                 <td class="px-4 py-4 text-right tabular-nums text-muted">
-                  <UTooltip :text="session.usage ? `${session.usage.output.toLocaleString()} output tokens` : 'Usage unavailable'">
-                    <span tabindex="0">{{ session.usage ? formatTokens(session.usage.output) : '—' }}</span>
-                  </UTooltip>
+                  <span tabindex="0" :data-tip="session.usage ? `${session.usage.output.toLocaleString()} output tokens` : 'Usage unavailable'">{{ session.usage ? formatTokens(session.usage.output) : '—' }}</span>
                 </td>
                 <td class="px-4 py-4 text-right tabular-nums text-muted">
-                  <UTooltip :text="session.usage ? `Recorded API estimate: $${session.usage.cost.toFixed(6)} USD` : 'Usage unavailable'">
-                    <span tabindex="0">{{ session.usage ? formatCost(session.usage.cost) : '—' }}</span>
-                  </UTooltip>
+                  <span tabindex="0" :data-tip="session.usage ? `Recorded API estimate: $${session.usage.cost.toFixed(6)} USD` : 'Usage unavailable'">{{ session.usage ? formatCost(session.usage.cost) : '—' }}</span>
                 </td>
                 <td class="hidden whitespace-nowrap px-4 py-4 text-xs text-muted sm:table-cell">
-                  <time :datetime="session.modified">{{ new Date(session.modified).toLocaleDateString() }}</time>
+                  <time :datetime="session.modified">{{ formatShortDate(session.modified) }}</time>
                 </td>
                 <td class="pe-3">
-                  <UButton :to="`/sessions/${session.id}`" icon="i-lucide-chevron-right" color="neutral" variant="ghost" size="xs" :aria-label="`Open ${session.name || 'session'}`" />
+                  <NuxtLink
+                    :to="`/sessions/${encodeURIComponent(session.id)}`"
+                    :aria-label="`Open ${session.name || 'session'}`"
+                    class="inline-flex size-6 items-center justify-center rounded-md text-muted transition hover:bg-elevated hover:text-highlighted focus-visible:outline-2 focus-visible:outline-primary"
+                  >
+                    <UIcon name="i-lucide-chevron-right" class="size-4" />
+                  </NuxtLink>
                 </td>
               </tr>
             </tbody>
           </table>
+          <UTooltip v-if="tipAnchor" v-model:open="tipOpen" :reference="tipAnchor" :text="tipText" :ui="tipUi">
+            <span class="hidden" aria-hidden="true" />
+          </UTooltip>
+          <SessionPreviewPopover
+            :session="preview.session.value"
+            :anchor="preview.anchor.value"
+            :open="preview.open.value"
+            side="bottom"
+            @update:open="preview.onUpdateOpen"
+            @enter-content="preview.enterContent"
+            @leave-content="preview.leaveContent"
+          />
         </div>
         <div v-else-if="!error" class="flex flex-col items-center px-6 py-16 text-center">
           <UIcon name="i-lucide-messages-square" class="mb-4 size-10 text-dimmed" />
