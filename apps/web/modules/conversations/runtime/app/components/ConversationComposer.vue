@@ -69,16 +69,16 @@ function onKeydown(event: KeyboardEvent) {
         <span class="font-semibold text-default">Follow-up:</span> {{ message }}
       </p>
     </div>
-    <div class="flex items-center gap-2 px-3 text-xs text-muted">
-      <label for="reasoning-level">Reasoning</label>
-      <USelect id="reasoning-level" v-model="selectedThinkingLevel" :items="reasoningOptions" :disabled="blocked || responding" size="xs" color="neutral" variant="ghost" class="min-w-36" aria-label="Reasoning level" />
-      <UTooltip text="Applies to the next message. Pi adapts the level to the model’s capabilities.">
-        <UIcon name="i-lucide-info" class="size-3.5" tabindex="0" aria-label="Reasoning level applies to the next message and adapts to the model" />
-      </UTooltip>
-    </div>
     <UChatPrompt v-model="draft" :placeholder="responding ? 'Steer Pi or queue a follow-up…' : 'Ask Pi anything…'" :disabled="blocked" :rows="2" :maxrows="10" variant="naked" class="rounded-none border-y border-violet-400/60 px-3 py-2" :ui="{ base: 'font-mono text-sm', footer: 'pt-1' }" autofocus aria-label="Message Pi" @submit="submit()">
       <template #footer>
-        <div class="ml-auto flex items-center gap-1">
+        <div class="ml-auto flex flex-wrap items-center justify-end gap-1">
+          <div class="flex items-center gap-2 text-xs text-muted">
+            <label for="reasoning-level">Reasoning</label>
+            <USelect id="reasoning-level" v-model="selectedThinkingLevel" :items="reasoningOptions" :disabled="blocked || responding" size="xs" color="neutral" variant="ghost" class="min-w-36" aria-label="Reasoning level" />
+            <UTooltip text="Applies to the next message. Pi adapts the level to the model’s capabilities.">
+              <UIcon name="i-lucide-info" class="size-3.5" tabindex="0" aria-label="Reasoning level applies to the next message and adapts to the model" />
+            </UTooltip>
+          </div>
           <UTooltip v-if="responding" text="Queue follow-up">
             <UButton type="button" icon="i-lucide-list-plus" :disabled="!draft.trim() || blocked" aria-label="Queue follow-up" color="neutral" variant="ghost" class="rounded-none" @click="submit('followUp')" />
           </UTooltip>
