@@ -6,6 +6,7 @@ import type { createConversationRun } from './conversation.ts'
 // Process-local agent ownership: reconnecting attaches observers, never starts an agent.
 export const activeSessions = new Set<string>()
 export const activeRuns = new Map<string, ReturnType<typeof createConversationRun>>()
+export const startingRuns = new Map<string, Promise<ReturnType<typeof createConversationRun>>>()
 export const liveConversations = new Map<string, ReturnType<typeof createLiveConversation>>()
 
 export function createLiveConversation(id: string, cwd: string, initial: ConversationEntry[]) {

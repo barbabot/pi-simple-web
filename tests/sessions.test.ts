@@ -3,8 +3,8 @@ import { appendFile, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/pr
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { SessionManager } from '@earendil-works/pi-coding-agent'
-import { conversationEntry, listSessionPage, listSessions, readSession, readSessionMetrics, sessionFile, summarizeSession } from '../apps/api/modules/sessions/runtime/server/services/sessions.ts'
+import { sessionMetadataReader } from '../apps/api/modules/sessions/runtime/server/services/session-usage.ts'
+import { conversationEntry, invalidateSessionIndex, listSessionPage, listSessions, readSession, readSessionMetrics, sessionDiscovery, sessionFile, summarizeSession } from '../apps/api/modules/sessions/runtime/server/services/sessions.ts'
 
 test('discovers sessions, reads the branch without rewriting, and rejects unknown IDs', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pi-web-test-'))
@@ -136,11 +136,11 @@ test('paginates history, filters before slicing, and keeps metrics global', asyn
 
 test('detail reads reuse discovery and parsed branches, but invalidate on writes, moves and deletion', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'pi-web-detail-cache-'))
-  const originalList = SessionManager.listAll.bind(SessionManager)
+  const originalScan = sessionDiscovery.scan
   let discoveries = 0
-  t.mock.method(SessionManager, 'listAll', async (...args: Parameters<typeof SessionManager.listAll>) => {
+  t.mock.method(sessionDiscovery, 'scan', async (sessionDir?: string) => {
     discoveries++
-    return originalList(...args)
+    return originalScan(sessionDir)
   })
   try {
     const path = join(root, 'cached.jsonl')
@@ -175,6 +175,56 @@ test('detail reads reuse discovery and parsed branches, but invalidate on writes
   }
 })
 
+test('session discovery skips re-reading unchanged files after cache invalidation', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'pi-web-stat-cache-'))
+  const originalRead = sessionMetadataReader.readFile
+  const reads: string[] = []
+  t.mock.method(sessionMetadataReader, 'readFile', async (filePath: string) => {
+    reads.push(filePath)
+    return originalRead(filePath)
+  })
+  try {
+    const timestamp = '2026-01-01T00:00:00.000Z'
+    const aPath = join(root, 'a.jsonl')
+    const bPath = join(root, 'b.jsonl')
+    await writeFile(aPath, `${[
+      { type: 'session', version: 3, id: 'a', timestamp, cwd: '/a' },
+      { type: 'message', id: 'u1', parentId: null, timestamp, message: { role: 'user', content: 'A', timestamp: 1000 } },
+    ].map(entry => JSON.stringify(entry)).join('\n')}\n`)
+    await writeFile(bPath, `${[
+      { type: 'session', version: 3, id: 'b', timestamp, cwd: '/b' },
+      { type: 'message', id: 'u1', parentId: null, timestamp, message: { role: 'user', content: 'B', timestamp: 2000 } },
+    ].map(entry => JSON.stringify(entry)).join('\n')}\n`)
+
+    const first = await listSessions(root)
+    assert.deepEqual(first.map(s => s.id), ['b', 'a'])
+    assert.equal(reads.length, 2)
+
+    // Invalidate discovery cache: unchanged files must not be re-read from disk.
+    reads.length = 0
+    invalidateSessionIndex(root)
+    const second = await listSessionPage({ offset: 0, limit: 10, search: '' }, root)
+    assert.deepEqual(second.items.map(s => s.id), ['b', 'a'])
+    assert.equal(reads.length, 0)
+
+    // Modify only one file: only that modified file is re-read.
+    await appendFile(aPath, `${JSON.stringify({
+      type: 'message',
+      id: 'u2',
+      parentId: 'u1',
+      timestamp,
+      message: { role: 'user', content: 'A updated', timestamp: 3000 },
+    })}\n`)
+    invalidateSessionIndex(root)
+    const third = await listSessionPage({ offset: 0, limit: 10, search: '' }, root)
+    assert.deepEqual(third.items.map(s => s.id), ['a', 'b'])
+    assert.deepEqual(reads, [aPath])
+  }
+  finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('normalizes tool errors and safe image content', () => {
   const base = { id: 'entry', parentId: null, timestamp: '2026-01-01T00:00:00.000Z' }
   const tool = conversationEntry({ ...base, type: 'message', message: {
@@ -193,4 +243,33 @@ test('normalizes tool errors and safe image content', () => {
   assert.equal(tool.blocks[1]?.type, 'data')
   const message = conversationEntry({ ...base, type: 'custom_message', customType: 'attachment', display: true, content: [{ type: 'image', mimeType: 'image/png', data: 'YWJj' }] })
   assert.equal(message.blocks[0]?.src, 'data:image/png;base64,YWJj')
+
+  const malformed = conversationEntry({
+    ...base,
+    type: 'custom_message',
+    customType: 'weird',
+    display: true,
+    content: [null, { type: 'text', text: 'ok' }] as unknown as string,
+  })
+  assert.equal(malformed.blocks[0]?.type, 'data')
+  assert.equal(malformed.blocks[1]?.text, 'ok')
+})
+
+test('invalid timestamps do not crash listing and empty workspaces are excluded from metrics', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pi-web-resilient-'))
+  try {
+    await writeFile(join(root, 'bad-ts.jsonl'), `${[
+      { type: 'session', version: 3, id: 'bad-ts', timestamp: 'not-a-date', cwd: '' },
+      { type: 'message', id: 'u1', parentId: null, timestamp: '2026-01-01T00:00:00.000Z', message: { role: 'user', content: 'Hello', timestamp: 1000 } },
+    ].map(entry => JSON.stringify(entry)).join('\n')}\n`)
+    const page = await listSessionPage({ offset: 0, limit: 10, search: '' }, root)
+    assert.equal(page.items.length, 1)
+    assert.ok(!Number.isNaN(Date.parse(page.items[0]!.created)))
+    const metrics = await readSessionMetrics(root)
+    assert.equal(metrics.sessions, 1)
+    assert.equal(metrics.workspaces, 0)
+  }
+  finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })

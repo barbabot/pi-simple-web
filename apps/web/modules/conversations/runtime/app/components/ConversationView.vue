@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { createToolResultGrouper } from '@pi-simple-web/shared/conversations/utils/conversation'
+import { formatShortDate } from '@pi-simple-web/shared/utils/date'
 import { truncateTitle } from '@pi-simple-web/shared/utils/title'
 import { useSession } from '#sessions/app/composables/useSession'
 
@@ -23,8 +24,9 @@ const visibleEntries = computed(() => groupToolResults(liveBranch.value ?? sessi
 ))
 const limit = ref(60)
 const renderedEntries = computed(() => visibleEntries.value.slice(-limit.value))
+const lastEntryId = computed(() => renderedEntries.value.at(-1)?.id ?? '')
 const olderCount = computed(() => Math.max(0, visibleEntries.value.length - limit.value))
-const { viewport, content, followTail, onScroll, jumpToLatest, preserveOnPrepend } = useConversationScroll(renderedEntries)
+const { viewport, content, followTail, onScroll, jumpToLatest, preserveOnPrepend } = useConversationScroll(renderedEntries, id)
 let loadingOlder = false
 async function loadOlder() {
   if (loadingOlder || !olderCount.value)
@@ -70,7 +72,7 @@ useHead({ title: () => `${session.value?.name || 'Session'} · Autobots` })
     </template>
 
     <template #body>
-      <div ref="viewport" class="min-h-0 flex-1 overflow-y-auto" @scroll="handleScroll">
+      <div ref="viewport" class="min-h-0 flex-1 overflow-y-auto" @scroll.passive="handleScroll">
         <div ref="content" class="pi-conversation mx-auto w-full max-w-5xl px-3 py-6 sm:px-6">
           <UAlert v-if="error && !liveBranch" color="error" title="Unable to load this session" description="It may have been removed, or the server cannot read it." class="mb-6" />
           <div v-if="isPending && !error && !liveBranch" class="space-y-8" role="status" aria-label="Loading conversation">
@@ -80,7 +82,7 @@ useHead({ title: () => `${session.value?.name || 'Session'} · Autobots` })
           </div>
           <template v-else-if="session || liveBranch">
             <p v-if="session" class="mb-8 text-center text-xs text-dimmed">
-              {{ new Date(session.created).toLocaleDateString() }}
+              {{ formatShortDate(session.created) }}
             </p>
             <div v-if="olderCount" class="mb-6 text-center">
               <UButton color="neutral" variant="ghost" size="sm" @click="loadOlder">
@@ -88,7 +90,13 @@ useHead({ title: () => `${session.value?.name || 'Session'} · Autobots` })
               </UButton>
             </div>
             <div v-if="renderedEntries.length" class="space-y-5">
-              <ConversationEntry v-for="entry in renderedEntries" :key="entry.id" :entry="entry" :busy="isResponding" />
+              <ConversationEntry
+                v-for="entry in renderedEntries"
+                :key="entry.id"
+                :entry="entry"
+                :busy="isResponding"
+                :streaming="isResponding && entry.id === lastEntryId"
+              />
             </div>
             <p v-else class="text-center text-sm text-muted">
               Send a message to begin.
@@ -103,10 +111,10 @@ useHead({ title: () => `${session.value?.name || 'Session'} · Autobots` })
         <div v-if="!followTail" class="absolute inset-x-0 bottom-full z-10 mb-2 flex justify-center pointer-events-none">
           <UButton size="xs" color="neutral" variant="soft" icon="i-lucide-arrow-down" label="Jump to latest" class="pointer-events-auto" @click="jumpToLatest" />
         </div>
-        <p v-if="isResponding && !conversation.connected" class="px-3 pb-2 text-xs text-muted" role="status">
+        <p v-if="isResponding && conversation.reconnecting" class="px-3 pb-2 text-xs text-muted" role="status">
           Reconnecting to the live response…
         </p>
-        <ConversationComposer :key="id" :session-id="id" :disabled="!session && !liveBranch" />
+        <ConversationComposer :key="id" :session-id="id" :thinking-level="session?.thinkingLevel" :disabled="!session && !liveBranch" />
         <ConversationStatus v-if="status" :status="status" :model="session?.model" :thinking-level="session?.thinkingLevel" />
       </div>
     </template>

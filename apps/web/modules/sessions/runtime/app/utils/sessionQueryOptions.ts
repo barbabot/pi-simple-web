@@ -29,6 +29,7 @@ export const sessionQueryOptions = defineQueryOptions((id: string) => {
       }
       return response._data!
     },
+    staleTime: 5000,
     refetchOnWindowFocus: false,
   }
 })

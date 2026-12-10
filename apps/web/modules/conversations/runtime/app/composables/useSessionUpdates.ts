@@ -4,7 +4,7 @@ import type { Ref } from 'vue'
 // Prefer a resumable observer. Idle/external sessions need only a file-version
 // check, backing off to once a minute and doing no work in hidden tabs.
 export function useSessionUpdates(id: Ref<string>, session: Ref<SessionDetail | undefined>, refetch: () => Promise<unknown>) {
-  const { state, connect, disconnect } = useConversation()
+  const { state, connect, disconnect, hasTransport } = useConversation()
   const cache = useQueryCache()
   const apiBase = useRuntimeConfig().public.apiBase
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -13,11 +13,20 @@ export function useSessionUpdates(id: Ref<string>, session: Ref<SessionDetail | 
   let interval = 15_000
   let mounted = false
 
+  function stopPolling() {
+    generation++
+    clearTimeout(timer)
+    timer = undefined
+    controller?.abort()
+    controller = undefined
+  }
+
   async function check(token: number, currentId: string) {
     if (!mounted || document.hidden || token !== generation)
       return
     try {
-      await connect(currentId)
+      if (!hasTransport(currentId))
+        await connect(currentId)
       if (token !== generation || document.hidden || (state.value.id === currentId && state.value.busy))
         return
       if (!session.value)
@@ -51,35 +60,50 @@ export function useSessionUpdates(id: Ref<string>, session: Ref<SessionDetail | 
         timer = setTimeout(() => void check(token, currentId), interval)
     }
   }
-  function stop(currentId = id.value) {
-    generation++
-    clearTimeout(timer)
-    controller?.abort()
-    disconnect(currentId)
-  }
-  function restart() {
-    stop()
+
+  function startChecking() {
+    stopPolling()
     if (!document.hidden) {
       interval = 15_000
       void check(generation, id.value)
     }
   }
+
+  function onVisibilityChange() {
+    if (document.hidden) {
+      // Pause idle version polling in hidden tabs without killing an active live stream.
+      stopPolling()
+      return
+    }
+    startChecking()
+  }
+
+  function onOnline() {
+    if (!document.hidden && !hasTransport(id.value))
+      startChecking()
+  }
+
   watch(id, (_value, previous) => {
     if (mounted) {
-      stop(previous)
-      restart()
+      stopPolling()
+      if (previous)
+        disconnect(previous)
+      startChecking()
     }
   })
+
   onMounted(() => {
     mounted = true
-    document.addEventListener('visibilitychange', restart)
-    window.addEventListener('online', restart)
-    restart()
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    window.addEventListener('online', onOnline)
+    startChecking()
   })
+
   onBeforeUnmount(() => {
     mounted = false
-    stop()
-    document.removeEventListener('visibilitychange', restart)
-    window.removeEventListener('online', restart)
+    stopPolling()
+    disconnect(id.value)
+    document.removeEventListener('visibilitychange', onVisibilityChange)
+    window.removeEventListener('online', onOnline)
   })
 }

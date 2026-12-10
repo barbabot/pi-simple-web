@@ -49,4 +49,8 @@ test('previews shell output from the tail and other output from the start', () =
   assert.deepEqual(previewLines(text, 2), { text: 'one\ntwo', hidden: 2 })
   assert.deepEqual(previewLines('one', 5), { text: 'one', hidden: 0 })
   assert.deepEqual(previewLines('', 5), { text: '', hidden: 0 })
+  assert.deepEqual(previewLines('\na\nb\nc', 2, true), { text: 'b\nc', hidden: 2 })
+  assert.deepEqual(previewLines('\na\nb', 3, true), { text: '\na\nb', hidden: 0 })
+  assert.deepEqual(previewLines('a\nb', 2, true), { text: 'a\nb', hidden: 0 })
+  assert.deepEqual(previewLines('a\nb', 2, false), { text: 'a\nb', hidden: 0 })
 })

@@ -1,8 +1,9 @@
 <script setup lang="ts">
 defineProps<{ label: string }>()
-const open = ref(false)
+const opened = ref(false)
 function toggle(event: Event) {
-  open.value = (event.target as HTMLDetailsElement).open
+  if ((event.target as HTMLDetailsElement | null)?.open)
+    opened.value = true
 }
 </script>
 
@@ -11,7 +12,7 @@ function toggle(event: Event) {
     <summary class="cursor-pointer text-sm">
       {{ label }}
     </summary>
-    <div v-if="open" class="mt-3">
+    <div v-if="opened" class="mt-3">
       <slot />
     </div>
   </details>
