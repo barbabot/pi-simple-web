@@ -19,6 +19,7 @@ export default defineNuxtConfig({
   experimental: { noVueServer: true },
   runtimeConfig: {
     piSessionDir: '',
+    pushSubject: '',
     allowedOrigins: 'http://127.0.0.1:3000,http://localhost:3000',
   },
   nitro: {

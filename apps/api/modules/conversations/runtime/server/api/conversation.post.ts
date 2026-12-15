@@ -3,6 +3,7 @@ import { stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createAgentSession, SessionManager } from '@earendil-works/pi-coding-agent'
+import { completionListener, pushStore } from '../../../../../server/services/notifications'
 import { conversationEntry, findSessionInfo, invalidateSessionIndex } from '../../../../sessions/runtime/server/services/sessions'
 import { liveStatus, workspaceStatus } from '../../../../sessions/runtime/server/services/status'
 import { createConversationResourceLoader, disposeConversationSession } from '../services/agent'
@@ -25,7 +26,8 @@ export default defineEventHandler(async (event) => {
   catch (error) {
     throw createError({ statusCode: 400, statusMessage: error instanceof Error ? error.message : 'Invalid message.' })
   }
-  const sessionDir = useRuntimeConfig(event).piSessionDir || undefined
+  const config = useRuntimeConfig(event)
+  const sessionDir = config.piSessionDir || undefined
   const key = getHeader(event, 'idempotency-key')
   if (key !== undefined && (input.id || !/^[\w.:-]{1,128}$/.test(key) || !getHeader(event, 'accept')?.includes('application/json'))) {
     throw createError({ statusCode: 400, statusMessage: 'Idempotency-Key requires a new conversation, a valid key and a JSON receipt.' })
@@ -158,11 +160,13 @@ export default defineEventHandler(async (event) => {
   }
 
   const agent = session
+  const onCompletion = completionListener(failed => pushStore(config)?.notify(agent.sessionId, failed))
   const emit: typeof live.publish = (event) => {
     // Invalidate before notifying observers: their completion refresh must not
     // race a still-cached metrics response from this run.
     if (event.type === 'done')
       invalidateSessionIndex(sessionDir)
+    onCompletion(event)
     live.publish(event)
   }
   let runActivated = false
