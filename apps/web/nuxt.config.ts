@@ -1,9 +1,14 @@
+import { prepareServiceWorker } from './scripts/prepare-service-worker'
+
 export default defineNuxtConfig({
   ssr: false,
   compatibilityDate: '2025-07-15',
   devtools: { enabled: true },
   modules: ['@comark/nuxt', '@nuxt/ui', '@pinia/nuxt', '@pinia/colada-nuxt'],
   css: ['~/assets/css/main.css'],
+  hooks: {
+    'nitro:build:public-assets': nitro => prepareServiceWorker(nitro.options.output.publicDir),
+  },
   colorMode: {
     preference: 'system',
   },

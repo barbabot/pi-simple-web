@@ -20,9 +20,74 @@ const offlinePage = `<!doctype html>
   <script>window.addEventListener('online', () => location.reload())</script>
 </html>`
 
-// Upgrade existing Home Screen installs without requiring every tab to close.
-globalThis.addEventListener('install', event => event.waitUntil(globalThis.skipWaiting()))
-globalThis.addEventListener('activate', event => event.waitUntil(globalThis.clients.claim()))
+// Only URLs emitted by this build are eligible. Per-file revisions let the next
+// worker reuse unchanged chunks and keep changed icons separate during install.
+const assets = new Map(Object.entries(globalThis.__piAssets || {}))
+let cachePromise
+
+async function openAssets() {
+  cachePromise ??= globalThis.caches.open('pi-simple-web-assets-v1')
+  return cachePromise
+}
+
+function cacheKey(path) {
+  return `${globalThis.location.origin}${path}?revision=${assets.get(path)}`
+}
+
+async function loadAsset(cache, path, event) {
+  const key = cacheKey(path)
+  const hit = await cache.match(key)
+  if (hit)
+    return hit
+
+  // Reuse the browser's first-load HTTP cache for Nuxt's fingerprinted files.
+  // Integrity and redirect checks exclude Access login pages and SPA fallbacks.
+  const response = await fetch(path, {
+    integrity: assets.get(path),
+    redirect: 'error',
+    priority: event ? 'auto' : 'low',
+    cache: path.startsWith('/_nuxt/') ? 'force-cache' : 'no-cache',
+  })
+  if (response.status === 200 && !response.redirected
+    && !response.headers.get('content-type')?.includes('text/html')
+    && !response.headers.get('cache-control')?.includes('no-store')) {
+    if (event)
+      event.waitUntil(cache.put(key, response.clone()).catch(() => {}))
+    else
+      await cache.put(key, response)
+  }
+  return response
+}
+
+async function precache() {
+  const cache = await openAssets()
+  const paths = assets.keys()
+  // Bound simultaneous downloads on mobile. A failed asset is retried on use.
+  async function next() {
+    for (const path of paths)
+      await loadAsset(cache, path).catch(() => {})
+  }
+  await Promise.all(Array.from({ length: 4 }, next))
+}
+
+async function prune() {
+  const cache = await openAssets()
+  const active = new Set([...assets.keys()].map(cacheKey))
+  const stale = (await cache.keys()).filter(request => !active.has(request.url))
+  await Promise.all(stale.map(request => cache.delete(request)))
+}
+
+globalThis.addEventListener('install', (event) => {
+  event.waitUntil(precache().catch(() => {}).then(() => globalThis.skipWaiting()))
+})
+
+globalThis.addEventListener('activate', (event) => {
+  event.waitUntil(Promise.all([
+    prune().catch(() => {}),
+    globalThis.registration.navigationPreload?.enable().catch(() => {}),
+    globalThis.clients.claim(),
+  ]))
+})
 
 globalThis.addEventListener('push', (event) => {
   const { session, failed } = event.data?.json() || {}
@@ -55,14 +120,28 @@ globalThis.addEventListener('notificationclick', (event) => {
 
 globalThis.addEventListener('fetch', (event) => {
   const { request } = event
-  if (request.method !== 'GET' || request.mode !== 'navigate')
+  if (request.method !== 'GET')
+    return
+  const { origin, pathname, search } = new URL(request.url)
+  if (origin !== globalThis.location.origin)
     return
 
-  const { origin, pathname } = new URL(request.url)
-  if (origin !== globalThis.location.origin || !/^\/(?:new\/?|sessions\/[^/]+\/?)?$/.test(pathname))
+  if (request.mode !== 'navigate') {
+    if (!search && assets.has(pathname) && !request.headers.has('range') && request.cache !== 'no-store') {
+      event.respondWith(openAssets()
+        .then(cache => loadAsset(cache, pathname, event))
+        .catch(() => fetch(request)))
+    }
     return
+  }
 
-  event.respondWith(fetch(request).catch(() => new Response(offlinePage, {
-    headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
-  })))
+  // Check Cloudflare Access on every navigation. Start the HTML request while
+  // the worker wakes up instead of adding a round trip before loading assets.
+  if (!/^\/(?:new\/?|sessions\/[^/]+\/?)?$/.test(pathname))
+    return
+  event.respondWith(Promise.resolve(event.preloadResponse)
+    .then(response => response || fetch(request))
+    .catch(() => new Response(offlinePage, {
+      headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
+    })))
 })
