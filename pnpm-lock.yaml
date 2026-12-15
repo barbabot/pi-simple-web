@@ -32,6 +32,9 @@ importers:
 
   apps/api:
     dependencies:
+      '@block65/webcrypto-web-push':
+        specifier: ^2.0.0
+        version: 2.0.0
       '@earendil-works/pi-coding-agent':
         specifier: ^1.10.0
         version: 1.10.0(@smithy/signature-v4@5.7.6)(google-auth-library@10.9.1(supports-color@10.2.2))(supports-color@10.2.2)(ws@8.23.2)(zod@4.6.6)
@@ -510,6 +513,10 @@ packages:
   '@babel/types@8.1.6':
     resolution: {integrity: sha512-lEAb30uuZWs3Ws32qKeh6nWBFz5j9z+Ek8U64bNGkK1VDfd262tjPEFd6c11N9nHFvFGEnAEDTgYcM5VV+AQdA==}
     engines: {node: ^22.18.0 || >=24.11.0}
+
+  '@block65/webcrypto-web-push@2.0.0':
+    resolution: {integrity: sha512-BMrw8hABq5krABWPy3zFJvBC73HeRkyT/GTZ2AD7wqzo9hd9vO56MstBqjGMIxIw3e4lbRUbYxgihCcfhoTI2g==}
+    engines: {node: '>=22.0.0'}
 
   '@cacheable/memory@2.2.0':
     resolution: {integrity: sha512-CTLKqLItRCEixEAewD3/j9DB3/o96gpTPD4eJ1v+DGOlxZRZncRQkGYqqnAGCscYd6RNeXfGeiuCphsPtqyIfQ==}
@@ -6962,6 +6969,10 @@ snapshots:
     dependencies:
       '@babel/helper-string-parser': 8.1.5
       '@babel/helper-validator-identifier': 8.1.5
+
+  '@block65/webcrypto-web-push@2.0.0':
+    dependencies:
+      uint8array-extras: 1.6.0
 
   '@cacheable/memory@2.2.0':
     dependencies:
