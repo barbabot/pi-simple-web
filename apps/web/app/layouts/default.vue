@@ -1,5 +1,6 @@
 <script setup lang="ts">
 useDashboardViewport()
+const { available, busy, enabled, toggle } = usePushNotifications()
 
 const route = useRoute()
 const sidebarOpen = ref(false)
@@ -30,6 +31,21 @@ watch(() => route.fullPath, () => {
 
       <template #default="{ collapsed }">
         <SessionSidebarContent :collapsed="collapsed" />
+      </template>
+      <template v-if="available" #footer="{ collapsed }">
+        <UButton
+          :icon="enabled ? 'i-lucide-bell-ring' : 'i-lucide-bell'"
+          :loading="busy"
+          :aria-pressed="enabled"
+          :aria-label="enabled ? 'Disable notifications' : 'Enable notifications'"
+          :square="collapsed"
+          color="neutral"
+          variant="ghost"
+          class="my-2 min-h-11"
+          @click="toggle"
+        >
+          <span v-if="!collapsed">{{ enabled ? 'Disable notifications' : 'Enable notifications' }}</span>
+        </UButton>
       </template>
     </UDashboardSidebar>
 
