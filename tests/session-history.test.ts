@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { parseSessionEntries, SessionManager } from '@earendil-works/pi-coding-agent'
+import { readHistory, selectHistory } from '../apps/api/modules/conversations/runtime/server/services/history.ts'
+import { activeSessions } from '../apps/api/modules/conversations/runtime/server/services/live-conversations.ts'
 import { navigateHistory, sessionHistory } from '../apps/api/modules/sessions/runtime/server/services/session-history.ts'
 
 const timestamp = new Date(0).toISOString()
@@ -35,6 +37,33 @@ test('only visible prose creates history rows, indentation and a current positio
   for (const invalid of [-1, 1, 2, 6, 8, 9])
     assert.equal(navigateHistory(manager, invalid), null)
   assert.equal(manager.getLeafId(), 'i')
+})
+
+test('history navigation requires an idle session, a current snapshot and a visible target', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'pi-web-select-'))
+  try {
+    const path = join(dir, 'history.jsonl')
+    await writeFile(path, raw.trimEnd())
+    const history = await readHistory('history', dir)
+    assert.ok(history)
+    const select = (position: number) => selectHistory('history', history.version, position, dir)
+    activeSessions.add('history')
+    assert.deepEqual(await select(0), { error: 'busy' })
+    activeSessions.delete('history')
+    assert.deepEqual(await select(2), { error: 'invalid' })
+    assert.equal(await readFile(path, 'utf8'), raw.trimEnd())
+    const result = await select(4)
+    assert.ok('session' in result)
+    assert.equal(result.editorText, 'Old branch')
+    assert.equal(result.session.branch.at(-2)?.id, 'd')
+    assert.equal(activeSessions.has('history'), false)
+    assert.deepEqual(await select(5), { error: 'stale' })
+    assert.ok((await readFile(path, 'utf8')).startsWith(raw))
+  }
+  finally {
+    activeSessions.delete('history')
+    await rm(dir, { recursive: true, force: true })
+  }
 })
 
 test('re-opening keeps the chosen branch, supports editing the first prompt and preserves later replies', async () => {

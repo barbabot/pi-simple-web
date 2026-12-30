@@ -1,5 +1,6 @@
 import type { SessionEntry, SessionManager } from '@earendil-works/pi-coding-agent'
 import type { HistoryMessage, SessionHistory } from '@pi-simple-web/shared/sessions/types/history'
+import { appendFileSync, closeSync, fstatSync, openSync, readSync } from 'node:fs'
 
 const cursorType = 'pi-simple-web:history'
 
@@ -62,6 +63,21 @@ export function sessionHistory(manager: SessionManager, version: string): Sessio
   return { version, current, messages }
 }
 
+// Pi appends JSONL records without a leading separator. Imported files may
+// lack a final newline, in which case appending would lose the last message.
+function ensureLineBreak(path: string) {
+  const fd = openSync(path, 'r')
+  try {
+    const { size } = fstatSync(fd)
+    const last = new Uint8Array(1)
+    if (size && readSync(fd, last, 0, 1, size - 1) && last[0] !== 10)
+      appendFileSync(path, '\n')
+  }
+  finally {
+    closeSync(fd)
+  }
+}
+
 export function navigateHistory(manager: SessionManager, position: number) {
   const entry = manager.getEntries()[position]
   if (!entry)
@@ -81,6 +97,9 @@ export function navigateHistory(manager: SessionManager, position: number) {
       manager.branch(target)
     // branch/resetLeaf are in-memory only. A non-message entry persists the
     // cursor for the next SDK open, without adding anything to model context.
+    const path = manager.getSessionFile()
+    if (path)
+      ensureLineBreak(path)
     manager.appendCustomEntry(cursorType, {})
   }
   return { editorText: message.role === 'user' ? message.text : null }
