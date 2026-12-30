@@ -11,6 +11,8 @@ const reasoningOptions = computed(() => [
 ])
 const autofocus = import.meta.client && window.matchMedia('(pointer: fine)').matches
 const draft = ref('')
+const root = useTemplateRef<HTMLDivElement>('root')
+defineExpose({ draft, focus: () => root.value?.querySelector('textarea')?.focus() })
 const queuing = ref(false)
 const windows = ref(false)
 onMounted(() => {
@@ -79,7 +81,7 @@ function onKeydown(event: KeyboardEvent) {
 </script>
 
 <template>
-  <div class="w-full space-y-3" @keydown.capture="onKeydown">
+  <div ref="root" class="w-full space-y-3" @keydown.capture="onKeydown">
     <UAlert v-if="error" color="error" title="Unable to complete your message" :description="error" />
     <div v-if="pending.steering.length || pending.followUp.length" class="space-y-1 px-3 text-xs text-muted" role="status" aria-live="polite">
       <p v-for="(message, index) in pending.steering" :key="`steer-${index}`" class="whitespace-pre-wrap break-words">
